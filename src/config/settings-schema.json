@@ -239,7 +239,7 @@
                                 },
                                 "compat": {
                                     "type": "object",
-                                    "description": "OpenAI 兼容协议高级开关，如 { thinkingFormat: deepseek }"
+                                    "description": "协议级高级开关，含义随 provider 的 api 而定。openai 系如 { thinkingFormat: deepseek } 使 off 时下发关闭思考参数，anthropic 系如 { supportsCacheControlOnTools: false }、google 系如 { supportsStrictMode: true }；pi-messages 不支持"
                                 }
                             },
                             "required": ["id"],

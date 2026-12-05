@@ -10,8 +10,8 @@
 |----|------|------|
 | 运行时 | Bun ≥1.2.6 | 打包、运行、SQLite |
 | 语言 | TypeScript 5.9 | 类型安全 |
-| LLM | @earendil-works/pi-ai ^1.1.0 | 多供应商统一 API（pi-messages / OpenAI / Anthropic） |
-| Agent | @earendil-works/pi-agent-core ^1.1.0 | Agent 运行时、SessionStorage 接口 |
+| LLM | @earendil-works/pi-ai ^1.8.0 | 多供应商统一 API（pi-messages / OpenAI / Anthropic） |
+| Agent | @earendil-works/pi-agent-core ^1.8.0 | Agent 运行时、SessionStorage 接口 |
 | 存储 | bun:sqlite | 树形 session 存储 |
 | CLI | commander ^13 | 命令解析 |
 | UI | chalk ^5 / ora ^8 / inquirer ^4 | 终端颜色、spinner、交互选择 |
@@ -24,8 +24,9 @@ src/
 ├── chat-command.ts        — CLI 入口: ict (ifchat)
 ├── setting-command.ts     — CLI 入口: ist (ifsetting)
 ├── app-context.ts         — 应用组装入口，连线所有服务
-├── llm/                   — LLM 层 (8 文件)
+├── llm/                   — LLM 层 (9 文件)
 │   ├── base.ts            — Pi SDK 唯一导入边界
+│   ├── agent-tool.ts      — ToolSpec → Pi AgentTool 契约适配（唯一断言点）
 │   ├── pi-types.ts        — 领域类型定义（Pi 类型 + 自定义类型）
 │   ├── agent-runner.ts    — Pi Agent 封装（替代 ask-flow）
 │   ├── generate-session-name.ts — 会话自动命名
@@ -82,7 +83,7 @@ src/
 }
 ```
 
-Pi 内置供应商由环境变量自动发现；`providers` 用于对接内置目录之外的兼容网关，`api` 取值为 pi-ai 协议名（openai-completions / anthropic-messages / google-generative-ai 等），密钥只写环境变量名，不落明文。推理模型需在模型声明里补 `reasoning: true` 与 `compat.thinkingFormat`（deepseek/qwen/zai/openrouter 等），否则请求不带思考开关，服务端会按自身默认行为继续思考（thinkingLevel=off 也会收到 reasoning_content）。
+Pi 内置供应商由环境变量自动发现；`providers` 用于对接内置目录之外的兼容网关，`api` 取值为 pi-ai 协议名（openai-completions / anthropic-messages / google-generative-ai 等），密钥只写环境变量名，不落明文。`compat` 是**协议级**开关，含义随 `api` 而定（openai 系的 `thinkingFormat`、anthropic 系的 `supportsCacheControlOnTools`/`supportsLongCacheRetention`、google 系的 `supportsStrictMode`；pi-messages 不支持 compat），详见 `settings.json` 内的 schema 描述。推理模型需在模型声明里补 `reasoning: true` 与 `compat.thinkingFormat`（deepseek/qwen/zai/openrouter 等），否则请求不带思考开关，服务端会按自身默认行为继续思考（thinkingLevel=off 也会收到 reasoning_content）。
 
 ## 架构
 

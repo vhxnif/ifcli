@@ -2,7 +2,7 @@
  * [INPUT]: 依赖 bun:sqlite 的 Database，依赖 ../llm/base 集中提供的 Context/Message/uuidv7/ThinkingLevel，
  *          依赖 ../llm/pi-types 的 AgentMeta/SessionMeta，依赖 ./session-storage 的 SqliteSessionStorage
  * [OUTPUT]: AgentManager 类（create/list/get/delete agent、session 管理、active agent/skills 持久化）+ AgentHandle/SessionHandle 类型
- * [POS]: src/store/ 的 agent/session 两层管理入口，被 chat-service 消费
+ * [POS]: src/store/ 的 agent/session 两层管理入口，被 chat-service 消费；buildContext() 会丢弃历史中残留的 system 消息
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 
@@ -289,7 +289,15 @@ export class AgentManager {
                 for (const entry of path) {
                     if (entry.entryType === 'message') {
                         try {
-                            messages.push(JSON.parse(entry.content) as Message)
+                            const msg = JSON.parse(entry.content) as {
+                                role?: string
+                            }
+                            // 历史里残留的 system 消息是旧版 AgentRunner 切片错位的产物，
+                            // systemPrompt 统一由 agentMeta 提供，读回会污染上下文并逐轮累积
+                            if (msg.role === 'system') {
+                                continue
+                            }
+                            messages.push(msg as Message)
                         } catch {
                             // skip malformed
                         }
