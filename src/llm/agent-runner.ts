@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 ./base 集中提供的 Pi Agent 运行时、StreamFn 类型与消息类型，依赖 ./pi-types 的 PiDisplayEvent
- * [OUTPUT]: AgentRunner 类（run 使用 Agent.prompt + waitForIdle，abort/onDisplay，customToolToAgentTool 辅助）；streamFn 由外部注入以便复用 Models 实例鉴权
+ * [OUTPUT]: AgentRunner 类（run 使用 Agent.prompt + waitForIdle，abort/onDisplay）；run 只返回本轮新增消息（切片基线取自 Agent 构造后的 state.messages.length），streamFn 由外部注入以便复用 Models 实例鉴权
  * [POS]: src/llm/ 的 agent 封装层，替代旧 ask-flow.ts + open-ai-helper.ts，被 chat-service 消费
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
@@ -37,6 +37,11 @@ export interface AgentRunnerConfig {
 
 // ── AgentRunner ──
 
+/** run() 的返回值：只含本轮新增消息，不含调用前已存在的上下文 */
+export interface RunResult {
+    messages: Message[]
+}
+
 export class AgentRunner {
     private config: AgentRunnerConfig
     private agent: Agent | null = null
@@ -52,11 +57,11 @@ export class AgentRunner {
         return this
     }
 
-    /** 执行一轮对话 */
+    /** 执行一轮对话，返回本轮新增的消息 */
     async run(
         userContent: string,
         contextMessages: Message[],
-    ): Promise<Message[]> {
+    ): Promise<RunResult> {
         const {
             model,
             tools,
@@ -65,9 +70,6 @@ export class AgentRunner {
             transformContext,
             streamFn,
         } = this.config
-
-        // 记录原始上下文长度，用于只返回本轮新增消息
-        const originalLength = contextMessages.length
 
         const agent = new Agent({
             initialState: {
@@ -80,6 +82,11 @@ export class AgentRunner {
             transformContext,
             streamFn,
         })
+
+        // 基线必须在 Agent 构造之后取：构造时会把 systemPrompt 与工具声明作为 system 消息
+        // 插到 messages 首位，用调用方传入的 contextMessages.length 作基线会整体错位，
+        // 导致历史末尾被重复持久化（1.1.0 起的存量 bug，已污染旧会话）
+        const baseline = agent.state.messages.length
 
         this.agent = agent
 
@@ -99,9 +106,11 @@ export class AgentRunner {
         await agent.waitForIdle()
 
         // 只返回本轮新增消息（user + assistant + tool result），避免把已持久化的上下文再存一遍
-        return (agent.state.messages as unknown as Message[]).slice(
-            originalLength,
-        )
+        return {
+            messages: (agent.state.messages as unknown as Message[]).slice(
+                baseline,
+            ),
+        }
     }
 
     /** 中止运行 */
@@ -234,50 +243,4 @@ export class AgentRunner {
                 break
         }
     }
-}
-
-// ── 辅助：从 Pi Models 查找模型对象 ──
-
-/** 从 provider/modelId 字符串创建 Pi AgentTool（适配） */
-export function customToolToAgentTool(tool: {
-    def: {
-        type: 'function'
-        function: {
-            name: string
-            description: string
-            parameters: Record<string, unknown>
-        }
-    }
-    command: string[]
-}): AgentTool<any> {
-    return {
-        name: tool.def.function.name,
-        description: tool.def.function.description,
-        parameters: tool.def.function.parameters,
-        execute: async (args: unknown) => {
-            const cmd = tool.command
-                .map((part) => {
-                    const match = part.match(/^\$\{([^}]+)\}$/)
-                    if (match && args && typeof args === 'object') {
-                        return String(
-                            (args as Record<string, unknown>)[match[1]] ?? '',
-                        )
-                    }
-                    return part
-                })
-                .join(' ')
-
-            const proc = Bun.spawn(['sh', '-c', cmd], {
-                stdout: 'pipe',
-                stderr: 'pipe',
-            })
-            const output = await new Response(proc.stdout).text()
-            const exitCode = await proc.exited
-            if (exitCode !== 0) {
-                const errText = await new Response(proc.stderr).text()
-                return `Error (exit ${exitCode}): ${errText || output}`
-            }
-            return output
-        },
-    } as unknown as AgentTool<any>
 }

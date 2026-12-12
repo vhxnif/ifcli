@@ -1,13 +1,13 @@
 /**
  * [INPUT]: 依赖 ./data-config 的 dataPath，依赖 ./settings-schema.json 的 schema 内容，
- *          依赖 ../llm/mcp-client 的 MCPConfig
- * [OUTPUT]: Setting / CustomToolDef / CustomProviderDef / CustomProviderApi / CustomProviderModel 类型，initAppSetting / appSetting / appSettingCover 读写函数
+ *          依赖 ../llm/mcp-client 的 MCPConfig，依赖 ../llm/base 的 Pi 类型（Model / ThinkingLevelMap）
+ * [OUTPUT]: Setting / CustomToolDef / CustomProviderDef / CustomProviderApi / CustomProviderModel / CustomProviderCompat 类型，initAppSetting / appSetting / appSettingCover 读写函数
  * [POS]: src/config/ 的配置读写核心，被 ../app-context 消费
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 
 import { version } from '../../package.json'
-import type { OpenAICompletionsCompat, ThinkingLevelMap } from '../llm/base'
+import type { Model, ThinkingLevelMap } from '../llm/base'
 import type { MCPConfig } from '../llm/mcp-client'
 import { dataPath } from './data-config'
 import settingsSchemaContent from './settings-schema.json'
@@ -65,6 +65,13 @@ export type CustomProviderApi =
     | 'openai-responses'
     | 'pi-messages'
 
+/**
+ * 模型的协议级 compat 配置，按 provider 的 api 分派（如 openai-completions 的 thinkingFormat、
+ * anthropic-messages 的 cacheControl 等）。用 Pi 的 `Model<api>['compat']` 派生而非写死某一个协议的
+ * 类型，上游新增/调整 compat 形状时会自动跟随；pi-messages 协议不提供 compat。
+ */
+export type CustomProviderCompat = Model<CustomProviderApi>['compat']
+
 /** 自定义 provider 暴露的模型声明，缺省字段由注册器补默认值 */
 export type CustomProviderModel = {
     id: string
@@ -75,8 +82,8 @@ export type CustomProviderModel = {
     input?: ('text' | 'image')[]
     /** 思考等级 → provider 专有值映射；null 表示该等级不支持 */
     thinkingLevelMap?: ThinkingLevelMap
-    /** OpenAI 兼容协议高级开关，如 { thinkingFormat: "deepseek" } 使 off 时下发 thinking:{type:"disabled"} */
-    compat?: OpenAICompletionsCompat
+    /** 协议级高级开关，含义随 provider 的 api 而定；仅对响应的协议生效 */
+    compat?: CustomProviderCompat
 }
 
 /** 自定义 provider：复用 pi-ai 协议实现对接任意兼容网关 */

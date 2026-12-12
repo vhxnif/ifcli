@@ -138,6 +138,27 @@ describe('AgentManager', () => {
         expect(ctx.systemPrompt).toBe('You are helpful.')
         expect(ctx.messages).toHaveLength(2)
         expect(ctx.messages[0].role).toBe('user')
-        expect(ctx.messages[1].role).toBe('assistant')
+    })
+
+    test('buildContext 丢弃历史里残留的 system 消息', async () => {
+        const agent = manager.createAgent('Test', { systemPrompt: 'SYS' })
+        const session = manager.createSession(agent.id, 'Topic')
+        const handle = manager.getSession(session.id)
+
+        // 旧版切片错位会把 system 消息写进会话，读回时必须丢开，否则逐轮累积
+        await handle.appendMessage({
+            role: 'system',
+            content: 'SYS',
+            timestamp: Date.now(),
+        } as any)
+        await handle.appendMessage({
+            role: 'user',
+            content: 'Q1',
+            timestamp: Date.now(),
+        } as any)
+
+        const ctx = await handle.buildContext()
+        expect(ctx.messages.map((m) => m.role)).toEqual(['user'])
+        expect(ctx.systemPrompt).toBe('SYS')
     })
 })

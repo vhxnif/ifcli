@@ -214,7 +214,10 @@ export class ChatService {
         })
 
         try {
-            const newMessages = await runner.run(opts.content, contextMessages)
+            const { messages: newMessages } = await runner.run(
+                opts.content,
+                contextMessages,
+            )
 
             // 保存消息到 session
             for (const msg of newMessages) {

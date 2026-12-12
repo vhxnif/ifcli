@@ -1,13 +1,15 @@
 /**
- * [INPUT]: 依赖 ./base 集中提供的 Pi AgentTool/Tool/TypeBox 类型，依赖 ./mcp-client 的 MCPClient，依赖 ./pi-types 的 CustomToolDef
+ * [INPUT]: 依赖 ./base 集中提供的 Pi AgentTool/Tool 类型，依赖 ./agent-tool 的 toAgentTool/textResult 契约适配器，依赖 ./mcp-client 的 MCPClient，依赖 ./pi-types 的 CustomToolDef
  * [OUTPUT]: ToolRegistry 类（buildActiveTools/listTools/closeAll/availableSkills），含 MCP/custom/skill 三类工具；skill 支持返回目录文件列表及读取 skill 内文件
- * [POS]: src/llm/ 的工具注册层，替代旧 tool.ts，被 chat-service 消费
+ * [POS]: src/llm/ 的工具注册层，替代旧 tool.ts，被 chat-service 消费；工具参数一律为纯 JSON Schema 对象，由 pi-schema 做参数校验与强制转换，
+ *         所有工具统一经 agent-tool.ts 的 toAgentTool() 转成 Pi 契约，本文件不再出现 `as AgentTool` 断言
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
-import type { AgentTool, Static, Tool, TSchema } from './base'
+import { type ToolExecutionResult, textResult, toAgentTool } from './agent-tool'
+import type { AgentTool, Tool } from './base'
 import type MCPClient from './mcp-client'
 import type { CustomToolDef } from './pi-types'
 
@@ -115,20 +117,22 @@ export class ToolRegistry {
     ): Promise<void> {
         const toolConvert = (
             mcp: MCPClient,
-            { name, description, parameters }: Tool<TSchema>,
+            { name, description, parameters }: Tool,
         ) =>
-            ({
+            toAgentTool({
                 name,
                 description,
-                parameters,
-                execute: async (_toolCallId: string, params: Static<any>) => {
+                parameters: parameters as Record<string, unknown>,
+                execute: async (_toolCallId, params) => {
                     const result = await mcp.callTool(name, params)
                     return {
-                        content: result.content,
+                        // MCP 内容块与 Pi 的 TextContent/ImageContent 同形，直接透传
+                        content:
+                            result.content as ToolExecutionResult['content'],
                         details: void 0,
                     }
                 },
-            }) as AgentTool<any>
+            })
 
         await Promise.all(
             this.mcps
@@ -192,39 +196,48 @@ export class ToolRegistry {
             if (flatTools.has(name)) {
                 continue
             }
-            flatTools.set(name, {
+            flatTools.set(
                 name,
-                description,
-                parameters,
-                execute: async (_toolCallId: string, params: Static<any>) => {
-                    const cmd = command
-                        .map((part) => {
-                            const m = part.match(/^\$\{([^}]+)\}$/)
-                            if (m && params && typeof params === 'object') {
-                                return String(
-                                    (params as Record<string, unknown>)[m[1]] ??
-                                        '',
-                                )
-                            }
-                            return part
-                        })
-                        .join(' ')
+                toAgentTool({
+                    name,
+                    description,
+                    parameters,
+                    execute: async (_toolCallId, params, signal) => {
+                        const cmd = command
+                            .map((part) => {
+                                const m = part.match(/^\$\{([^}]+)\}$/)
+                                if (m && params && typeof params === 'object') {
+                                    return String(
+                                        (params as Record<string, unknown>)[
+                                            m[1]
+                                        ] ?? '',
+                                    )
+                                }
+                                return part
+                            })
+                            .join(' ')
 
-                    const proc = Bun.spawn(['sh', '-c', cmd], {
-                        stdout: 'pipe',
-                        stderr: 'pipe',
-                    })
-                    const output = await new Response(proc.stdout).text()
-                    const exitCode = await proc.exited
-                    if (exitCode !== 0) {
-                        const errText = await new Response(proc.stderr).text()
-                        return this.toolResult(
-                            `Error (exit ${exitCode}): ${errText || output}`,
-                        )
-                    }
-                    return this.toolResult(output)
-                },
-            } as AgentTool<any>)
+                        const proc = Bun.spawn(['sh', '-c', cmd], {
+                            stdout: 'pipe',
+                            stderr: 'pipe',
+                            // 用上游的 AbortSignal 终止子进程，否则用户中断后工具仍在跑
+                            signal,
+                        })
+                        const output = await new Response(proc.stdout).text()
+                        const exitCode = await proc.exited
+                        if (exitCode !== 0) {
+                            const errText = await new Response(
+                                proc.stderr,
+                            ).text()
+                            return textResult(
+                                `Error (exit ${exitCode}): ${errText || output}`,
+                                { isError: true },
+                            )
+                        }
+                        return textResult(output)
+                    },
+                }),
+            )
         }
     }
 
@@ -241,9 +254,11 @@ export class ToolRegistry {
                     `<skill>\n  <name>${s.name}</name>\n  <description>${s.description}</description>\n  <basePath>${s.basePath}</basePath>\n</skill>`,
             )
             .join('\n')
-        flatTools.set('Skill', {
-            name: 'Skill',
-            description: `Execute a skill within the main conversation.
+        flatTools.set(
+            'Skill',
+            toAgentTool({
+                name: 'Skill',
+                description: `Execute a skill within the main conversation.
 
 <skills_instructions>
 When users ask you to perform tasks, check if any of the available skills below can help complete the task more effectively. Skills provide specialized capabilities and domain knowledge.
@@ -258,54 +273,64 @@ How to use skills:
 <available_skills>
 ${skillsXml}
 </available_skills>`,
-            parameters: {
-                type: 'object',
-                properties: {
-                    command: {
-                        type: 'string',
-                        description:
-                            'Skill name (e.g. "readlink") or "<skill-name>:<relative-file-path>" to read a file inside the skill',
+                parameters: {
+                    type: 'object',
+                    properties: {
+                        command: {
+                            type: 'string',
+                            description:
+                                'Skill name (e.g. "readlink") or "<skill-name>:<relative-file-path>" to read a file inside the skill',
+                        },
                     },
+                    required: ['command'],
                 },
-                required: ['command'],
-            },
-            execute: async (
-                _toolCallId: string,
-                { command }: { command: string },
-            ) => {
-                const colonIdx = command.indexOf(':')
+                execute: async (
+                    _toolCallId,
+                    { command }: { command: string },
+                ) => {
+                    const colonIdx = command.indexOf(':')
 
-                // 读取 skill 内指定文件: <skill-name>:<relative-path>
-                if (colonIdx > 0) {
-                    const skillName = command.slice(0, colonIdx)
-                    const filePath = command.slice(colonIdx + 1)
-                    const skill = activeSkills.find((s) => s.name === skillName)
-                    if (!skill) return `Skill not found: ${skillName}`
-                    const fullPath = path.join(skill.basePath, filePath)
-                    try {
-                        const content = readFileSync(fullPath, 'utf-8')
-                        return this.toolResult(
-                            `File: ${filePath}\n\n${content}`,
+                    // 读取 skill 内指定文件: <skill-name>:<relative-path>
+                    if (colonIdx > 0) {
+                        const skillName = command.slice(0, colonIdx)
+                        const filePath = command.slice(colonIdx + 1)
+                        const skill = activeSkills.find(
+                            (s) => s.name === skillName,
                         )
-                    } catch {
-                        return this.toolResult(
-                            `File not found in skill ${skillName}: ${filePath}`,
-                        )
+                        if (!skill) {
+                            return textResult(`Skill not found: ${skillName}`, {
+                                isError: true,
+                            })
+                        }
+                        const fullPath = path.join(skill.basePath, filePath)
+                        try {
+                            const content = readFileSync(fullPath, 'utf-8')
+                            return textResult(`File: ${filePath}\n\n${content}`)
+                        } catch {
+                            return textResult(
+                                `File not found in skill ${skillName}: ${filePath}`,
+                                { isError: true },
+                            )
+                        }
                     }
-                }
 
-                // 返回 skill 信息 + SKILL.md 内容
-                const skill = activeSkills.find((s) => s.name === command)
-                if (!skill) return `Skill not found: ${command}`
-                const filesList =
-                    skill.files.length > 0
-                        ? skill.files.map((f) => `  - ${f}`).join('\n')
-                        : '  (no additional files)'
-                return this.toolResult(
-                    `Base directory for this skill: ${skill.basePath}\n\nFiles in this skill:\n${filesList}\n\n${skill.content}`,
-                )
-            },
-        } as AgentTool<any>)
+                    // 返回 skill 信息 + SKILL.md 内容
+                    const skill = activeSkills.find((s) => s.name === command)
+                    if (!skill) {
+                        return textResult(`Skill not found: ${command}`, {
+                            isError: true,
+                        })
+                    }
+                    const filesList =
+                        skill.files.length > 0
+                            ? skill.files.map((f) => `  - ${f}`).join('\n')
+                            : '  (no additional files)'
+                    return textResult(
+                        `Base directory for this skill: ${skill.basePath}\n\nFiles in this skill:\n${filesList}\n\n${skill.content}`,
+                    )
+                },
+            }),
+        )
     }
 
     /** 构建当前活跃的 AgentTool 列表（用于注入 Agent） */
@@ -385,18 +410,6 @@ ${skillsXml}
         return skills
     }
 
-    private toolResult(text: string) {
-        return {
-            content: [
-                {
-                    type: 'text',
-                    text: text,
-                },
-            ],
-            details: void 0,
-        }
-    }
-
     private skillsDirExists(rootDir: string): boolean {
         try {
             return statSync(rootDir).isDirectory()
@@ -447,21 +460,20 @@ ${skillsXml}
     /** 发现工具：当活跃工具数超过阈值时注入，让模型按需拉取分组/工具 */
     private buildDiscoveryTools(groups: ToolGroup[]): AgentTool<any>[] {
         return [
-            {
+            toAgentTool({
                 name: 'list_available_tool_groups',
                 description:
                     '列出所有可用的工具分类（MCP 服务器和自定义工具标签）',
-                parameters: { type: 'object', properties: {} },
-                execute: async (_toolCallId: string, _params: any) => {
+                execute: async () => {
                     const res =
                         groups.length > 0
                             ? groups.map((g) => g.id)
                             : ['(no active tools)']
-                    return this.toolResult(JSON.stringify(res))
+                    return textResult(JSON.stringify(res))
                 },
-            } as AgentTool<any>,
+            }),
 
-            {
+            toAgentTool({
                 name: 'list_available_tools',
                 description: '列出指定分类下的所有工具',
                 parameters: {
@@ -475,18 +487,18 @@ ${skillsXml}
                     },
                     required: ['group_name'],
                 },
-                execute: async (
-                    _toolCallId: string,
-                    { group_name }: { group_name: string },
-                ) => {
+                execute: async (_toolCallId, { group_name }) => {
                     const groupName: string = group_name
                     const group = groups.find((g) => g.id === groupName)
-                    if (!group)
-                        return this.toolResult(`Unknown group: ${groupName}`)
+                    if (!group) {
+                        return textResult(`Unknown group: ${groupName}`, {
+                            isError: true,
+                        })
+                    }
 
-                    return this.toolResult(JSON.stringify(group.tools))
+                    return textResult(JSON.stringify(group.tools))
                 },
-            } as AgentTool<any>,
+            }),
         ]
     }
 }

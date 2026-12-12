@@ -1,8 +1,8 @@
 /**
  * [INPUT]: 依赖 ../config/app-setting 的 CustomProviderApi/CustomProviderDef，
  *          依赖 ./base 的 createProvider/envApiKeyAuth 与各协议实现工厂
- * [OUTPUT]: registerCustomProviders 函数 —— 把 settings.providers 注册进 Pi Models，返回已注册/跳过/告警清单
- * [POS]: src/llm/ 的自定义 provider 注册器，被 app-context 在内置模型装配后、getAvailable 之前调用
+ * [OUTPUT]: registerCustomProviders 函数 —— 把 settings.providers 注册进 Pi Models，返回已注册/跳过/告警清单；supportedProviderApis 常量（协议名运行时视图，仅作测试基准 —— schema 的 enum 是手写常量，不由本常量生成）
+ * [POS]: src/llm/ 的自定义 provider 注册器，被 app-context 在内置模型装配后、getAvailable 之前调用；协议名在本文件映射表、CustomProviderApi 类型、settings-schema.json 的 api enum 三处维护
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
  */
 
@@ -41,6 +41,13 @@ const apiFactories: Record<CustomProviderApi, () => ProviderStreams> = {
     'openai-responses': openAIResponsesApi,
     'pi-messages': piMessagesApi,
 }
+
+/**
+ * 支持的协议名（运行时视图）。settings-schema.json 的 api enum 与 setting-validator 仍是手写常量，
+ * 三方（类型 / 本表 / schema enum）一致性由 tests/provider-api.test.ts 比对守护，本常量仅作比对基准。
+ */
+export const supportedProviderApis: readonly CustomProviderApi[] =
+    Object.freeze(Object.keys(apiFactories) as CustomProviderApi[])
 
 // ── 类型 ──
 

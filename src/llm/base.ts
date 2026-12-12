@@ -3,12 +3,17 @@
  * [OUTPUT]: 集中重导出 ifcli 使用的全部 Pi SDK 值与类型，含 createProvider/envApiKeyAuth 与各协议工厂（供自定义 provider 注册）
  * [POS]: src/llm/ 的 Pi SDK 边界，所有业务模块必须经此文件访问 Pi，隔离上游 API 变更
  * [PROTOCOL]: 变更时更新此头部，然后检查 AGENTS.md
+ *
+ * 注：pi-ai 自 1.5.0 起不再从根入口再导出 TypeBox 的 Type/Static/TSchema，
+ * 工具参数统一按纯 JSON Schema 对象处理（Tool<TParameters extends object>），
+ * 因此本文件不再对外提供 schema 类型；工具定义直接用 Tool / AgentTool 默认泛型。
  */
 
 export type {
     AgentEvent,
     AgentMessage,
     AgentTool,
+    AgentToolResult,
     StreamFn,
     ThinkingLevel,
 } from '@earendil-works/pi-agent-core'
@@ -25,12 +30,10 @@ export type {
     OpenAICompletionsCompat,
     ProviderStreams,
     SimpleStreamOptions,
-    Static,
     ThinkingLevelMap,
     Tool,
     ToolCall,
     ToolResultMessage,
-    TSchema,
     UserMessage,
 } from '@earendil-works/pi-ai'
 export { createProvider, envApiKeyAuth, uuidv7 } from '@earendil-works/pi-ai'
